@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Order → Auth → Payment Microservices Flow
+
+Globals:
+  Function:
+    Runtime: nodejs18.x
+    Timeout: 5
+    MemorySize: 128
+
+Resources:
+
+  ## Payment Service (HTTP endpoint)
+  PaymentFunction:
+    Type: AWS::Serverless::Function
+    FunctionName: PaymentService
+    Properties:
+      CodeUri: paymentService/
+      Handler: index.handler
+      Events:  #api gateway
+        PaymentApi:
+          Type: Api
+          Properties:
+            Path: /payment
+            Method: ANY
+
+  ## Auth Service (internal Lambda)
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    FunctionName: AuthService
+    Properties:
+      CodeUri: authService/
+      Handler: index.handler
+      Environment:
+        Variables:
+          PAYMENT_PATH: /payment
+
+  ## Order Service (entry point via API Gateway)
+  OrderFunction:
+    Type: AWS::Serverless::Function
+    FunctionName: OrderService
+    Properties:
+      CodeUri: orderService/
+      Handler: index.handler
+      Environment:
+        Variables:
+          AUTH_FUNCTION_NAME: !Ref AuthFunction
+      Events:
+        OrderApi:
+          Type: Api
+          Properties:
+            Path: /order
+            Method: ANY
+
+  ## IAM Policy: Allow OrderFunction to call AuthFunction
+  OrderInvokeAuthPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AuthFunction
+      Principal: lambda.amazonaws.com
+      SourceArn: !GetAtt OrderFunction.Arn
+
+  ## IAM Policy: Allow AuthFunction to call PaymentFunction (if needed)
+  AuthInvokePaymentPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PaymentFunction
+      Principal: lambda.amazonaws.com
+      SourceArn: !GetAtt AuthFunction.Arn
+
+  ## Attach Inline Policies to OrderFunction's Role
+  OrderFunctionInvokePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: AllowInvokeAuth
+      Roles:
+        - !Ref OrderFunctionRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !GetAtt AuthFunction.Arn
+
+  ## Attach Inline Policies to AuthFunction's Role
+  AuthFunctionInvokePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: AllowInvokePayment
+      Roles:
+        - !Ref AuthFunctionRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !GetAtt PaymentFunction.Arn
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL for API Gateway
+    Value: !Sub https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod
+
+  OrderFunctionName:
+    Description: Order Lambda Function Name
+    Value: !Ref OrderFunction
